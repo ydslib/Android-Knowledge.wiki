@@ -26,28 +26,30 @@
 
 ## 2. 屏幕刷新
 
-### 2.1 16.6ms刷新一次屏幕是什么意思？是指没隔16.6ms调用一次onDraw么？
+### 16.6ms刷新一次屏幕是什么意思？是指没隔16.6ms调用一次onDraw么？
 
 答：16.6ms刷新一次屏幕指的是底层以这个固定的频率来切换下一帧画面。
 
-### 2.2 如果界面一直保持不变的话，那么还会没隔16.6ms刷新一次屏幕么？
+### 如果界面一直保持不变的话，那么还会没隔16.6ms刷新一次屏幕么？
 
 答：会。当我们app界面不需要刷新时，即用户无操作，界面无动画，app就接收不到屏幕刷新信号，也就不会让CPU再去绘制视图树计算画面数据工作，但底层还是会以16.6ms每帧画面的固定频率来切换每一帧画面，只是画面都是相同的而已。
 
-### 2.3 界面的显示其实就是一个Activity的View树里所有的View都进行测量、布局、绘制操作之后的结果呈现，那么如果这部分工作都完成后，屏幕会马上就刷新么？
+### 界面的显示其实就是一个Activity的View树里所有的View都进行测量、布局、绘制操作之后的结果呈现，那么如果这部分工作都完成后，屏幕会马上就刷新么？
 
 答：屏幕不会马上刷新，因为屏幕画面都切换是底层以固定频率来切换的，所以需要等待下一个Vsync信号来后才会进行刷新。
 
-### 2.4 主线程耗时的操作会导致丢帧，那么耗时操作为什么会导致丢帧？它是如果导致丢帧的？
+### 主线程耗时的操作会导致丢帧，那么耗时操作为什么会导致丢帧？它是如果导致丢帧的？
 
-### 2.5 DecorView与ViewRootImpl什么时候关联在一起的？
+### DecorView与ViewRootImpl什么时候关联在一起的？
 
 答：Activity的启动是在ActivityThread里完成的，handleLaunchActivity会依次间接的执行到Activity到onCreate，onStart，onResume，在执行完这些后，ActivityThread会调用WindowManager到addView，而这个addView最终会调用WindowManagerGlobal到addView方法，在这个方法里，会创建一个ViewRootImpl对象，然后会将DecorView和ViewRootImpl绑定起来，将DecorView到parent设置为ViewRootImpl对象。
 
-### 2.6 为什么在Activity到onCreate，onStart，onResume里获取不到View到宽高？
+### 为什么在Activity到onCreate，onStart，onResume里获取不到View到宽高？
 
 答：因为此时DecorView还没有和ViewRootImpl关联起来，也就是说界面还没有绘制完成，所以获取不到View到宽高。
 
+### View的刷新过程是怎么样的？
+答：View的刷新最终都会走到ViewRootImpl的scheduleTraversals里安排一次View树的遍历绘制任务。scheduleTraversals首先会过滤掉同一帧内的相同调用，同一帧内只需要安排一次遍历View树的任务就可以了。这个任务会在下一个屏幕刷新信号到来时调用performTraversal来遍历View树，遍历过程中会将需要刷新的View重新绘制。接着scheduleTraversals会向主线程发送一个消息屏障，该屏障会拦截该时刻之后的所有的同步消息的执行，但不会拦截异步消息。目的是为了能让主线程尽可能第一时间去执行遍历View树但操作。发送完同步屏障后，scheduleTraversals才会安排一个遍历View树的任务。具体做法是将performTraversal封装到Runnable里，然后调用Choreographer的postCallback将Runnable以当前时间戳放进一个待执行的任务队列里。然后判断当前是否是在主线程中，如果在则直接调用一个native方法，如果不在，则会发送一个最高优先级的消息到消息队列里，让主线程第一时间去执行这个native方法。该native方法主要是用来向底层注册监听下一个屏幕刷新信号的，当下一个屏幕刷新信号发出时，会回调Choreographer的onVsync方法来通知上层app，onVsync回调时，会向主线程的消息队列发送一个执行doFrame方法的消息，这个消息是异步消息，所以不会被同步屏障拦截。doFrame方法会取出之前放入待执行队列里的任务来执行，取出的是ViewRootImpl的doTraversal方法。doTraversal会先移除主线程的同步屏障，然后调用performTraversal开始根据当前状态来判断是否需要执行performMeasure、performLayout、performDraw方法，这几个方法都会去遍历View树来刷新需要更新的View。
 
 
 # 优化
@@ -84,7 +86,11 @@
 
 ## 5. ANR
 
+### ANR有哪些？
 答：ANR主要分为四类，一是在5秒内未响应屏幕点击事件和键盘输入事件，二是前台广播10秒，后台广播60秒内onRecieve方法未执行完。三是前台服务20秒，后台服务200秒未执行完。四是contentProvider的publish在10秒内未执行完。
+
+### ANR如何快速定位，可以用什么工具来定位？
+答：ANR产生后，会在data/anr目录下生成一个trace.txt的文件，可以通过logcat日志和trace日志结合来定位ANR的位置。可以通过Android自带的profiler工具来查看main线程中的耗时方法。
 
 # View的绘制
 
@@ -106,8 +112,8 @@ View的layout过程是用来确定子布局在父布局中的位置的。ViewGro
 
 ## 1. 事件分发
 
-答：事件产生后，首先会调用ViewGroupA的dispatchTouchEvent，然后调用onInterceptTouchEvent，默认情况下会返回false。接着调用ViewGroupB的dispatchTouchEvent，然后调用onInterceptTouchEvent，默认返回false，最后调用ViewC的dispatchTouchEvent，然后调用onTouchEvent，如果ViewC没有设置clickable=true，则默认情况下返回为false，那么它会返回到ViewC的dispatchTouchEvent，且返回false，然后调用ViewGroupB的onTouchEvent，默认返回false，然后返回到dispatchTouchEvent，返回false。继续调用ViewGroupA的onTouchEvent，返回false，然后回到dispatchTouchEvent，返回为false。之后后续的事件，如move和up事件都不会再传递。
-
+### 有三个控件，ViewGroupA包含ViewGroupB，ViewGroupB包含ViewC，当点击事件产生时，事件传递是怎么样的？
+答：当Down事件产生后，首先会调用A的dispatchTouchEvent，然后调用A的onInterceptTouchEvent，该方法会返回false。接着调用B的dispatchTouchEvent，然后调用B的onInterceptTouchEvent，该方法会返回false，接着调用C的dispatchTouchEvent，然后调用C的onTouchEvent，该方法返回false。接着会返回到C的dispatchTouchEvent，该方法返回false，接着调用B的onTouchEvent，该方法返回false，接着返回B的dispatchTouchEvent，该方法返回false，接着调用A的onTouchEvent，该方法返回false，接着会返回到A的dispatchTouchEvent，该方法会返回false.最终这个事件会继续网上传递，知道被消费或者丢弃。因为Down事件没有被消费，所以接下来的up事件也不会往下传递。
 
 
 # Binder
